@@ -1,0 +1,302 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figs/}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\begin{document}
+
+\title{Day-Ahead Peak Consumption Day Prediction from Smart Meter Data: A Comparative Analysis of Linear and Kernel-Based Support Vector Machines}
+
+\author{\IEEEauthorblockN{Author Name}
+\IEEEauthorblockA{\textit{Department of Computer Engineering} \\
+\textit{University Name}\\
+City, Country \\
+author@university.edu}
+\and
+\IEEEauthorblockN{Author Name}
+\IEEEauthorblockA{\textit{Department of Computer Engineering} \\
+\textit{University Name}\\
+City, Country \\
+author@university.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Anticipating the days on which a household's electricity demand peaks enables demand response, tariff signalling and grid planning. We formulate day-ahead peak-day prediction as an imbalanced binary classification problem on the UCI Individual Household Electric Power Consumption dataset (2.07 million minute-level smart meter readings, 2006--2010) and compare a linear support vector machine (SVM) with a radial basis function (RBF) kernel SVM. A leakage-free pipeline is built with lagged and rolling consumption, load-profile, sub-metering and cyclically encoded calendar features; a month-blocked stratified cross-validation (CV) replaces time-series splitting because peak days are concentrated in winter. Models are compared along three axes: predictive performance, efficiency and robustness. Under nested CV, the two models are statistically indistinguishable (F1 $0.415\pm0.047$ vs.\ $0.433\pm0.095$); on a chronological one-year hold-out they reach F1 of 0.407 and 0.395 (ROC-AUC 0.853 and 0.873), while a majority-class baseline attains 93.4\% accuracy with zero F1. A search over 29 further configurations (weather data, ablations, five kernels, class-weight ratios, SVR reformulation, randomized search, ensembles) yields a CV-selected model with test F1 of 0.429. Learning curves and an error analysis show that the remaining ceiling stems from irreducible label ambiguity near the peak threshold rather than from model capacity or hyperparameters.
+\end{abstract}
+
+\begin{IEEEkeywords}
+smart meter, peak demand, support vector machine, kernel methods, imbalanced classification, nested cross-validation
+\end{IEEEkeywords}
+
+\section{Introduction}
+Residential electricity demand is highly variable, and a small number of high-consumption days dominate peak capacity requirements. Knowing one day in advance that a household is likely to experience a \emph{peak day} allows utilities to issue demand-response signals and allows consumers to shift flexible loads. Smart meters provide the fine-grained history needed for such forecasts, but the problem is challenging: peak days are rare, seasonally clustered and strongly affected by occupant behaviour.
+
+Support vector machines~\cite{cortes1995} are a natural candidate for this task because they handle moderate sample sizes well, admit both linear and non-linear decision functions through kernels~\cite{scholkopf2002}, and have a long track record in load forecasting~\cite{chen2004}. Yet the choice between a linear and a kernel SVM is often made without a controlled comparison of accuracy, cost and robustness.
+
+The contributions of this work are:
+\begin{itemize}
+\item a leakage-free day-ahead formulation of peak-day prediction with a validation protocol tailored to seasonally clustered positives (month-blocked stratified CV, nested CV, out-of-fold threshold selection);
+\item a three-axis comparison (predictive performance, efficiency, robustness) of linear and RBF SVMs, including an explicit inspection of learned parameters and a from-scratch mini-batch SGD solver that exposes optimisation hyperparameters;
+\item a systematic search of 29 configurations and a diagnosis showing that performance is bounded by label ambiguity around the threshold.
+\end{itemize}
+
+\section{Related Work}
+SVMs and support vector regression (SVR) were popularised for electricity load forecasting by the winning entry of the EUNITE 2001 competition~\cite{chen2004}; probabilistic and point load forecasting are reviewed in~\cite{hong2016}. For imbalanced classification, synthetic oversampling (SMOTE)~\cite{chawla2002} and cost-sensitive learning are standard, and precision--recall analysis is more informative than ROC analysis when positives are rare~\cite{saito2015}. Selecting hyperparameters and estimating performance on the same folds produces optimistic bias, which nested CV removes~\cite{cawley2010}. For autoregressive time-series features, blocked CV has been shown to be a valid alternative to purely chronological validation~\cite{bergmeir2012}. Distance concentration in high dimensions~\cite{beyer1999} motivates careful feature design for distance-based kernels, and random Fourier features~\cite{rahimi2007} provide an explicit approximation of the RBF kernel that can be trained in the primal.
+
+\section{Data and Problem Formulation}
+
+\subsection{Dataset and Daily Aggregation}
+The UCI Individual Household Electric Power Consumption dataset~\cite{uci_hpc} contains 2{,}075{,}259 one-minute readings from a single house in Sceaux, France (Dec.\ 2006--Nov.\ 2010): global active and reactive power, voltage, current and three sub-meters (kitchen; laundry; water heater and air conditioning). About 1.25\% of the readings are missing. Daily energy is computed as $E_t = 24\,\overline{P}_t$ [kWh], where $\overline{P}_t$ is the mean active power of day $t$; this rescales days with a few missing minutes. Days with less than 50\% coverage (20 of 1{,}442) are excluded as targets and forward-filled (past only) when computing features.
+
+\subsection{Target Definition and Split}
+A day is a \emph{peak day} if its consumption exceeds the 90th percentile of training-period daily consumption,
+\begin{equation}
+y_t = \mathbb{1}\left[E_t \geq Q_{0.90}(E_{\text{train}})\right],
+\end{equation}
+which gives a threshold of 38.92~kWh. The threshold is computed on training data only. The data are split chronologically: training covers 17~Dec.~2006--30~Nov.~2009 and the test set covers the following year (1~Dec.~2009--26~Nov.~2010). After removing the first 30 days (rolling windows), the training set contains 1{,}044 days with 93 peaks (8.9\%) and the test set 348 days with 23 peaks (6.6\%). Fig.~\ref{fig:data} shows that peak days occur almost exclusively between November and March and that consumption decreases over the years, a distribution shift that makes test peaks rarer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_data}
+\caption{Daily energy consumption, peak days (red) and the peak threshold. Peaks cluster in winter; the vertical line marks the start of the test year.}
+\label{fig:data}
+\end{figure}
+
+\subsection{Leakage-Free Feature Engineering}
+The forecast for day $t$ is issued at the end of day $t-1$; hence every meter-based feature is lagged by at least one day, while calendar features (known in advance) refer to day $t$. Table~\ref{tab:features} lists the 35 features. Month, weekday and day-of-year are encoded as $(\sin,\cos)$ pairs so that, e.g., December and January are neighbours---important for a distance-based RBF kernel---without the 19 sparse dimensions of one-hot encoding.
+
+\begin{table}[t]
+\caption{Feature Groups (35 Features)}
+\label{tab:features}
+\centering
+\footnotesize
+\begin{tabular}{L{1.6cm}L{4.3cm}c}
+\toprule
+Group & Features & \# \\
+\midrule
+Lags & $E_{t-1},E_{t-2},E_{t-3},E_{t-7},E_{t-14}$ & 5\\
+Rolling stats & mean (3/7/14/30 d), std (7/30 d), max (7 d), trend & 8\\
+Load profile & peak hourly power, night base load, evening load, reactive power, voltage, residual load ($t-1$); 7-d mean peak & 7\\
+Sub-meters & kitchen, laundry, heating: $t-1$ and 7-d mean & 6\\
+Past peaks & \# peak days in last 7/30 days & 2\\
+Calendar & weekday, month, day-of-year (sin/cos), weekend & 7\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Methodology}
+
+\subsection{SVM Formulations}
+The soft-margin SVM with class weights $c_{y}$ solves
+\begin{equation}
+\min_{w,b}\ \frac{\lambda}{2}\lVert w\rVert^2 + \frac{1}{n}\sum_{i=1}^{n} c_{y_i}\max\!\left(0,1-y_i(w^\top x_i+b)\right),
+\label{eq:primal}
+\end{equation}
+with $\lambda = 1/(nC)$. The margin width is $2/\lVert w\rVert$. Its dual reads
+\begin{equation}
+\begin{aligned}
+&\max_{\alpha}\ \sum_i\alpha_i-\tfrac12\sum_{i,j}\alpha_i\alpha_j y_i y_j K(x_i,x_j)\\
+&\text{s.t.}\ \ 0\le\alpha_i\le C c_{y_i},\quad \textstyle\sum_i\alpha_i y_i = 0,
+\end{aligned}
+\end{equation}
+and the decision function is $f(x)=\sum_{i\in SV}\alpha_i y_i K(x_i,x)+b$. We use the linear kernel $K=x^\top x'$ and the RBF kernel $K=\exp(-\gamma\lVert x-x'\rVert^2)$ with $\gamma=1/(2\sigma^2)$. Large $\gamma$ (small $\sigma$) makes each support vector influence only its immediate neighbourhood (memorisation); small $\gamma$ approaches a linear model. Class weights $c_k = n/(2n_k)$ (``balanced'') make an error on the minority class roughly ten times more expensive.
+
+\subsection{Parameters versus Hyperparameters}
+Model \emph{parameters} are learned from data: $w$ and $b$ for the linear SVM; the dual coefficients $\alpha_i$, the support-vector set and $b$ for the RBF SVM; and also the imputer medians and scaler statistics $(\mu_j,\sigma_j)$, which is why all preprocessing is fitted inside each CV fold. \emph{Hyperparameters} are fixed before training: $C$ (equivalently $\lambda$), $\gamma$, the class-weight ratio, the number of selected features $k$, and the decision threshold. For the SGD solver of Section~\ref{sec:sgd}, the learning rate $\eta$, batch size, number of epochs and early-stopping patience are added.
+
+\subsection{Validation Protocol}
+Because almost all positives fall between November and March, chronological \texttt{TimeSeriesSplit} produces summer folds with no positive days, for which recall and F1 are undefined. Random $k$-fold CV, in turn, places consecutive days with nearly identical lag features in training and validation folds (leakage). We therefore use 5-fold \textbf{month-blocked stratified group CV}: all days of a calendar month stay in the same fold, and folds are balanced in positive rate (14--27 positives per validation fold). Hyperparameters are tuned by grid search on this CV with F1 as the objective; an unbiased estimate of the tuning \emph{procedure} is obtained by nested CV (5 outer, 3 inner folds)~\cite{cawley2010}. The decision threshold is chosen to maximise F1 on out-of-fold (OOF) decision values of the training set, never on the test set. The test year is used once. All steps (median imputation, standardisation, feature selection, resampling) are inside a single pipeline. Features are selected with mutual information inside the pipeline, with $k\in\{10,20,\text{all}\}$ tuned as a hyperparameter.
+
+\subsection{Evaluation Axes}
+\emph{Predictive performance} is reported with precision, recall, F1 of the positive class, MCC, ROC-AUC and PR-AUC; accuracy is reported only to illustrate its failure. Because the test set contains only 23 positives, 95\% bootstrap confidence intervals (1{,}000 resamples) are given. \emph{Efficiency} covers training time, inference latency and model size. \emph{Robustness} is measured by perturbing test inputs with Gaussian noise, missing values and outliers, and by flipping training labels.
+
+\section{Experiments and Results}
+All experiments use scikit-learn~\cite{pedregosa2011} and imbalanced-learn with a fixed random seed.
+
+\subsection{Baselines and the Accuracy Trap}
+A majority-class classifier reaches 91.1\% CV accuracy and 93.4\% test accuracy with F1 $=0$. A naive persistence rule (``tomorrow is a peak if today was'') achieves CV F1 0.269 and test F1 0.174; an L2 logistic regression reaches CV F1 0.438. These baselines frame the SVM results.
+
+\subsection{Hyperparameter Behaviour}
+Fig.~\ref{fig:heatmap} shows training and validation F1 over a $C\times\gamma$ grid for the RBF SVM. Large $C$ and $\gamma$ drive training F1 to 1.00 while validation F1 drops (high variance); small $C$ and $\gamma$ give low scores on both (high bias). The good region is a diagonal band: increasing $C$ must be compensated by decreasing $\gamma$, so the two must be tuned jointly. For the linear SVM, validation curves show a much smaller train--validation gap, consistent with its limited capacity. The final grid search selects $C=0.1$ (linear) and $C=1$, $\gamma=0.03$, i.e.\ $\sigma^2\approx16.7$ (RBF), both with all 35 features.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig_heatmap}
+\caption{RBF SVM: mean F1 over the $C\times\gamma$ grid under month-blocked 5-fold CV. (a) Training folds; (b) validation folds. The upper-right corner memorises the training data; the lower-left underfits.}
+\label{fig:heatmap}
+\end{figure*}
+
+\subsection{Class Imbalance Strategies}
+Table~\ref{tab:imb} compares four strategies under CV. Without any correction both SVMs collapse to the majority class (recall 0.01 and 0.10). Random undersampling yields the highest recall but discards about 80\% of the majority data and lowers precision. SMOTE~\cite{chawla2002} performs on par with class weighting but interpolates between lagged, cyclically encoded days that need not be physically consistent, and it enlarges the training set of an $O(n^2)$ solver. Class weighting is therefore adopted: it is free, data-preserving and enters the SVM directly through the box constraint $\alpha_i\le Cc_{y_i}$.
+
+\begin{table}[t]
+\caption{Imbalance Strategies (5-Fold Blocked CV)}
+\label{tab:imb}
+\centering
+\footnotesize
+\begin{tabular}{llccc}
+\toprule
+Model & Strategy & Precision & Recall & F1\\
+\midrule
+\multirow{4}{*}{Linear} & none & 0.200 & 0.012 & 0.024\\
+ & class weight & 0.294 & 0.871 & \textbf{0.439}\\
+ & SMOTE & 0.297 & 0.752 & 0.424\\
+ & undersampling & 0.250 & 0.905 & 0.391\\
+\midrule
+\multirow{4}{*}{RBF} & none & 0.390 & 0.103 & 0.158\\
+ & class weight & 0.365 & 0.788 & \textbf{0.499}\\
+ & SMOTE & 0.394 & 0.639 & 0.484\\
+ & undersampling & 0.262 & 0.922 & 0.407\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Nested CV and Test-Set Performance}
+Under nested CV the linear SVM obtains F1 $0.415\pm0.047$, PR-AUC $0.403\pm0.090$ and ROC-AUC $0.888\pm0.043$; the RBF SVM obtains F1 $0.433\pm0.095$, PR-AUC $0.380\pm0.089$ and ROC-AUC $0.869\pm0.065$. The differences are well within one standard deviation. The RBF SVM's inner-loop choices vary between folds ($C\in\{1,10,100\}$, $\gamma\in[0.003,0.1]$), reflecting its larger variance.
+
+Table~\ref{tab:test} reports the hold-out results with OOF-selected thresholds ($+0.826$ for linear, $-0.051$ for RBF), and Fig.~\ref{fig:curves} the ROC and precision--recall curves. Both SVMs more than double the F1 of persistence. The linear model is more precise, the RBF model has higher recall and ranking quality (ROC-AUC 0.873, PR-AUC 0.371). The bootstrap intervals for F1, $[0.244, 0.542]$ (linear) and $[0.243, 0.523]$ (RBF), overlap almost entirely.
+
+\begin{table}[t]
+\caption{Test-Year Results (348 Days, 23 Peaks)}
+\label{tab:test}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{lccccccc}
+\toprule
+Model & Acc. & Prec. & Rec. & F1 & MCC & ROC & PR\\
+\midrule
+Majority class & 0.934 & 0.000 & 0.000 & 0.000 & 0.000 & 0.500 & 0.066\\
+Persistence & 0.891 & 0.174 & 0.174 & 0.174 & 0.115 & 0.721 & 0.138\\
+Linear SVM & 0.899 & 0.333 & 0.522 & 0.407 & 0.365 & 0.853 & 0.308\\
+RBF SVM & 0.868 & 0.283 & 0.652 & 0.395 & 0.370 & 0.873 & 0.371\\
+RBF, $w$=1:5 (v2) & 0.908 & 0.364 & 0.522 & \textbf{0.429} & \textbf{0.388} & 0.870 & 0.344\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_curves}
+\caption{Test-year ROC (a) and precision--recall (b) curves. The dotted line in (b) is the positive rate (6.6\%).}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Inspecting the Learned Parameters}
+The linear SVM learns $\lVert w\rVert=2.05$ (margin $0.98$) and $b=-1.56$; its weights are directly interpretable. The RBF SVM retains 400 support vectors (38.3\% of the training days; 328 normal, 72 peak): 124 lie exactly on the margin ($0<\alpha_i<Cc_{y_i}$) and 276 are bounded ($\alpha_i=Cc_{y_i}$), i.e.\ inside the margin or misclassified, and $\sum_i\alpha_iy_i$ equals zero to $10^{-14}$. Re-implementing $f(x)=\sum_i\alpha_iy_iK(x_i,x)+b$ from the stored coefficients reproduces the library's decision values on the test set up to $7.3\times10^{-14}$. The large share of bounded support vectors indicates that the classes overlap substantially in feature space.
+
+\subsection{Optimisation Hyperparameters with Mini-Batch SGD}
+\label{sec:sgd}
+The dual SMO solver hides optimisation hyperparameters. We therefore minimised (\ref{eq:primal}) directly with mini-batch SGD and a decaying step $\eta_t=\eta_0/\sqrt{1+t}$, both on the standardised features and on 600 random Fourier features approximating the RBF kernel~\cite{rahimi2007}. On one blocked validation fold, batch size 1 needed 1.76~s for 60 epochs with noisy updates (validation F1 0.500); full batch performs one update per epoch and converged slowest (F1 0.458); a mini-batch of 32 reached the best F1 (0.537) in 0.15~s, combining vectorised computation with the implicit regularisation of gradient noise. In the high-capacity random-feature space, $\lambda=0$ let the validation hinge loss rise from its minimum of 0.469 (epoch 7) to 0.636 after 300 epochs while the training objective kept falling, i.e.\ overfitting; $\lambda=1$ ($C\approx10^{-3}$) underfitted (validation loss 0.97, F1 0.17). Early stopping with a patience of 20 epochs restored the epoch-7 weights and raised validation F1 from 0.444 to 0.485, acting as an implicit regulariser.
+
+\subsection{Curse of Dimensionality and Feature Selection}
+Appending $p$ pure-noise features degrades the RBF SVM much faster than the linear one: at $p=200$ CV F1 falls from 0.497 to 0.252 (RBF) versus 0.437 to 0.321 (linear). The RBF kernel weights all coordinates of $\lVert x-x'\rVert^2$ equally, so irrelevant dimensions swamp the signal~\cite{beyer1999}, whereas a linear model can assign them small weights. Conversely, aggressive selection hurts: with mutual information and $k=5$, F1 drops to 0.358 (linear) and 0.335 (RBF). PCA needs 18 of 35 components for 95\% variance and gives no gain. The engineered features are complementary rather than redundant ($d=35\ll n\approx1000$), so all were retained.
+
+\subsection{Efficiency}
+On the full training set both pipelines train in about 0.14~s. Batch inference costs 7.7~$\mu$s per day for the linear SVM and 23.6~$\mu$s for the RBF SVM, which must evaluate 400 kernel terms; the stored model has 36 versus 14{,}400 parameters. When the training set is enlarged to $n=8{,}000$ by resampling, the dual RBF solver takes 0.39~s and the primal \texttt{LinearSVC} 0.085~s, with the gap widening super-linearly. Efficiency is not decisive for one household, but favours the linear model (or kernel approximation) at fleet scale.
+
+\subsection{Robustness}
+Fig.~\ref{fig:robust} shows test F1 under perturbations of increasing severity. With 30\% outliers ($\times10$ on a random feature), F1 falls by 0.107 for the linear SVM but only 0.044 for the RBF SVM; with 30\% missing values (median-imputed), by 0.085 versus 0.045. Gaussian noise of one standard deviation affects the RBF model more (0.184 versus 0.131). The mechanisms differ: a corrupted input moves away from all support vectors, so the RBF decision value decays towards $b$, whereas the linear decision value shifts without bound in proportion to $w_j$. Flipping 20\% of training labels costs both models about 0.16 F1; the hinge loss caps each point's influence ($\alpha_i\le Cc_{y_i}$), but balanced weights amplify flipped minority labels.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_robust}
+\caption{Robustness: test F1 (mean $\pm$ std over 5 seeds) under Gaussian noise, missing values, outliers (models not retrained) and training label noise (retrained).}
+\label{fig:robust}
+\end{figure*}
+
+\subsection{Search for Improvement (v2) and Diagnosis}
+To test whether the score can be raised, 29 configurations were evaluated on the same blocked CV without touching the test set: daily temperature, heating degree-days and irradiance from NASA POWER~\cite{nasapower} (assuming a perfect day-ahead forecast); interaction, holiday and same-weekday features; removal of each feature group; linear, RBF, polynomial ($d=2,3$) and sigmoid kernels; class-weight ratios from 1:1 to 1:20; SVR on daily energy followed by thresholding; a 60-trial log-uniform randomized search over $(C,\gamma)$ optimising F1 or PR-AUC; and z-score ensembles. Table~\ref{tab:search} summarises the outcome. All configurations fall in a narrow band of OOF F1 (0.38--0.53). Calendar features are the most valuable group (removing them costs 0.08--0.10); temperature adds nothing, because season is already encoded by rolling consumption and calendar features. Notably, with an OOF-tuned threshold even unweighted training reaches 0.478, showing that threshold selection can partially substitute for class weights. The CV winner, an RBF SVM with weight ratio 1:5, reached test F1 0.429 (95\% CI $[0.250,0.572]$), a consistent but statistically modest improvement.
+
+\begin{table}[t]
+\caption{Selected Results of the 29-Configuration Search (OOF F1 with OOF-Tuned Threshold)}
+\label{tab:search}
+\centering
+\footnotesize
+\begin{tabular}{lcc}
+\toprule
+Configuration & OOF F1 & PR-AUC\\
+\midrule
+RBF, class weight 1:5 (\textbf{selected})& \textbf{0.526} & 0.416\\
+Ensemble RBF + linear SVR & 0.524 & 0.483\\
+Linear SVR $\rightarrow$ threshold & 0.519 & 0.481\\
+RBF SVM (v1 reference) & 0.504 & 0.403\\
+Polynomial kernel, $d=2$ & 0.491 & 0.427\\
+RBF + temperature & 0.488 & 0.407\\
+RBF, randomized search (F1) & 0.485 & 0.421\\
+Linear SVM (v1 reference) & 0.482 & 0.413\\
+RBF, class weight 1:1 & 0.478 & 0.341\\
+RBF without calendar features & 0.427 & 0.357\\
+Linear without calendar features & 0.384 & 0.355\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fig.~\ref{fig:diag} explains the ceiling. The learning curve (a) is flat for the linear model and flattens for the RBF model beyond about 700 training days, so more data from the same household would bring little. The error analysis (b) shows that days within $-30\%$ to $+20\%$ of the threshold make up 38.2\% of the training set but 79.4\% of the OOF errors: distinguishing a 37~kWh day from a 39~kWh day one day ahead is essentially impossible given occupant behaviour. The limitation lies in the label, not in model capacity.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_diag}
+\caption{(a) Learning curves under blocked CV. (b) OOF error rate of the RBF SVM versus the distance of the true consumption to the peak threshold.}
+\label{fig:diag}
+\end{figure}
+
+\section{Discussion}
+Table~\ref{tab:decisions} summarises the main design decisions, the evidence behind them and the measured consequence of the alternatives. The central finding is that, after feature engineering, the linear and RBF SVMs are statistically equivalent in predictive performance: lags, rolling statistics and cyclic calendar features already make much of the non-linear seasonal structure linearly separable. The models differ in their secondary properties. The linear SVM is interpretable, three times faster at inference, two orders of magnitude smaller and far less sensitive to irrelevant dimensions. The RBF SVM ranks days better and is more robust to outliers and missing inputs. Given equal F1, we recommend the linear SVM for deployment at scale and the RBF SVM (or a random-feature approximation) when inputs are noisy or engineered features are unavailable.
+
+\begin{table*}[t]
+\caption{Decision Chain: Choice, Rationale and Measured Effect of the Alternative}
+\label{tab:decisions}
+\centering
+\footnotesize
+\begin{tabular}{L{2.6cm}L{3.6cm}L{4.4cm}L{5.6cm}}
+\toprule
+Component & Choice & Rationale & Alternative (measured)\\
+\midrule
+Model / kernel & Linear vs.\ RBF SVM, compared by nested CV & Unbiased comparison of the tuning procedure & Nested F1 0.415 vs.\ 0.433 ($\pm$0.05/0.10); test F1 0.407 vs.\ 0.395\\
+RBF $C,\gamma$ & $C=1$, $\gamma=0.03$ ($\sigma^2\approx16.7$) & Joint grid search, F1 objective & Largest $C,\gamma$: train F1 1.00, val.\ F1 low (memorisation); smallest: underfitting\\
+Linear $C$ ($\lambda=1/nC$) & $C=0.1$ & Validation curve and grid search & Very small $C$: $w\approx0$; large $C$: narrow margin fitted to atypical days\\
+Imbalance & Class weights & No synthetic data, no extra cost & None: recall 0.01/0.10; SMOTE: F1 0.424/0.484 vs.\ 0.439/0.499\\
+Metric & F1, PR-AUC, ROC-AUC, MCC & Focus on the minority class & Accuracy gives 93.4\% to a model with F1 $=0$\\
+Threshold & OOF-optimal & Avoids test-set leakage & Default 0: test F1 0.371 (linear) instead of 0.407\\
+Validation & Month-blocked stratified CV + nested CV & Positives clustered in winter & \texttt{TimeSeriesSplit}: folds without positives; random $k$-fold: leakage\\
+Features & All 35, cyclic calendar & Complementary, $d\ll n$ & MI $k=5$: F1 0.358/0.335; 200 noise features: RBF F1 0.497$\rightarrow$0.252\\
+SGD optimisation & Batch 32, $\eta_t=\eta_0/\sqrt{1+t}$, $\lambda=10^{-3}$, early stopping & Vectorisation + implicit regularisation & Batch 1: noisy, 12$\times$ slower; full batch: slowest convergence; $\lambda=0$: val.\ loss 0.469$\rightarrow$0.636\\
+Search (v2) & RBF, weight 1:5 & Selected by CV only among 29 configurations & All within OOF F1 0.38--0.53; test F1 0.395$\rightarrow$0.429\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\emph{Limitations.} Results refer to a single household; the test year contains only 23 peaks; consumption drifts downwards, so a fixed threshold should be re-estimated periodically; and month blocks leave a small amount of lag-feature leakage at block borders, which purging gaps would remove. Temperature was assumed to be known for the next day; a real deployment would use forecasts.
+
+\section{Conclusion}
+We presented a leakage-free, imbalance-aware comparison of linear and RBF SVMs for day-ahead peak-day prediction from smart meter data. Both models clearly outperform naive baselines (test F1 about 0.40 versus 0.17), and a CV-selected weighted RBF SVM reaches 0.429, yet the two kernels remain statistically indistinguishable. Their trade-off lies in efficiency, interpretability and robustness rather than in accuracy. A 29-configuration search and a learning-curve and error analysis show that further hyperparameter tuning is unlikely to help, because errors concentrate on days close to the threshold. Future work should reformulate the target probabilistically or in a cost-sensitive way, add occupancy and calendar-event information, and study aggregated multi-household demand, where individual behavioural noise averages out.
+
+\begin{thebibliography}{99}
+\bibitem{cortes1995} C.~Cortes and V.~Vapnik, ``Support-vector networks,'' \emph{Mach. Learn.}, vol.~20, no.~3, pp.~273--297, 1995.
+\bibitem{scholkopf2002} B.~Sch\"olkopf and A.~J.~Smola, \emph{Learning with Kernels}. Cambridge, MA, USA: MIT Press, 2002.
+\bibitem{chen2004} B.-J.~Chen, M.-W.~Chang, and C.-J.~Lin, ``Load forecasting using support vector machines: A study on EUNITE competition 2001,'' \emph{IEEE Trans. Power Syst.}, vol.~19, no.~4, pp.~1821--1830, 2004.
+\bibitem{hong2016} T.~Hong and S.~Fan, ``Probabilistic electric load forecasting: A tutorial review,'' \emph{Int. J. Forecast.}, vol.~32, no.~3, pp.~914--938, 2016.
+\bibitem{chawla2002} N.~V.~Chawla, K.~W.~Bowyer, L.~O.~Hall, and W.~P.~Kegelmeyer, ``SMOTE: Synthetic minority over-sampling technique,'' \emph{J. Artif. Intell. Res.}, vol.~16, pp.~321--357, 2002.
+\bibitem{saito2015} T.~Saito and M.~Rehmsmeier, ``The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets,'' \emph{PLoS ONE}, vol.~10, no.~3, e0118432, 2015.
+\bibitem{cawley2010} G.~C.~Cawley and N.~L.~C.~Talbot, ``On over-fitting in model selection and subsequent selection bias in performance evaluation,'' \emph{J. Mach. Learn. Res.}, vol.~11, pp.~2079--2107, 2010.
+\bibitem{bergmeir2012} C.~Bergmeir and J.~M.~Ben\'itez, ``On the use of cross-validation for time series predictor evaluation,'' \emph{Inf. Sci.}, vol.~191, pp.~192--213, 2012.
+\bibitem{beyer1999} K.~Beyer, J.~Goldstein, R.~Ramakrishnan, and U.~Shaft, ``When is `nearest neighbor' meaningful?'' in \emph{Proc. Int. Conf. Database Theory (ICDT)}, 1999, pp.~217--235.
+\bibitem{rahimi2007} A.~Rahimi and B.~Recht, ``Random features for large-scale kernel machines,'' in \emph{Adv. Neural Inf. Process. Syst. (NIPS)}, 2007, pp.~1177--1184.
+\bibitem{uci_hpc} G.~H\'ebrail and A.~B\'erard, ``Individual household electric power consumption,'' UCI Machine Learning Repository, 2012, doi: 10.24432/C58K54.
+\bibitem{pedregosa2011} F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol.~12, pp.~2825--2830, 2011.
+\bibitem{nasapower} NASA Langley Research Center, ``POWER (Prediction Of Worldwide Energy Resources) project,'' [Online]. Available: https://power.larc.nasa.gov/
+\end{thebibliography}
+
+\end{document}
